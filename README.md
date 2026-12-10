@@ -97,3 +97,15 @@ Unregister-ScheduledTask -TaskName YouTubeMonitor_Worker -Confirm:$false
 - 숏폼 판정은 60초 이하 + `#shorts` 태그 휴리스틱. 100% 정확도 보장 X.
 - YouTube Data API 일일 쿼터 10,000 units. `playlistItems` 폴링(1 unit/호출) 기준 채널 100개를 시간당 체크해도 안전.
 - Gmail SMTP는 일반 비밀번호로는 차단됨 → 반드시 앱 비밀번호 사용.
+
+## 선택: Gemini 영상 본편 분석 (GitHub Actions)
+
+Google AI Studio에서 **무료 등급 프로젝트**의 Gemini 키를 확인한 뒤, GitHub 저장소
+**Settings → Secrets and variables → Actions**에 Repository secret
+`GEMINI_VIDEO_FREE_API_KEY`로 등록하세요. 기존 `GOOGLE_API_KEY`는 그대로 둡니다.
+키의 프로젝트를 유료로 변경하기 전에는 새 Secret을 삭제하세요. 코드는 키만 보고 결제 등급을 판별할 수 없습니다.
+
+- 알림을 켠 채널의 새 공개 영상 중 30분 이하를 우선 분석합니다. 실행당 1편, 미국 태평양 시간 기준 하루 최대 3회 시도합니다.
+- Gemini 3.5 Flash Lite에 유튜브 URL을 영상으로 넘기며, 영상을 다운로드하지 않습니다.
+- 오류, 할당량 초과 또는 Secret 미등록 시 기존 자막 → 설명란 요약을 유지합니다. 텔레그램 알림과 예약 주기는 변경하지 않습니다.
+- 본편 요약은 AI 미검수 결과입니다. 타임스탬프와 인용은 원본에서 확인하세요.

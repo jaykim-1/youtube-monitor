@@ -26,6 +26,7 @@ from telegram_notifier import (  # noqa: E402
 )
 from transcript import fetch_transcript, TranscriptError  # noqa: E402
 from summarizer import summarize_video, SummarizerError  # noqa: E402
+from gemini_video import MODEL as VIDEO_MODEL, VideoAnalysis  # noqa: E402
 
 
 logging.basicConfig(
@@ -75,9 +76,22 @@ def detect_new_videos(channel: Dict, max_results: int, longform_only: bool = Tru
     return new_longform
 
 
-def auto_summarize(video_db_id: int, youtube_video_id: str, title: str, description: str) -> bool:
-    """자막 → Gemini 요약. 자막 실패 시 description으로 폴백. 성공 시 True."""
+def auto_summarize(
+    video_db_id: int, youtube_video_id: str, title: str, description: str,
+    duration_seconds: int = 0, video_analysis: VideoAnalysis | None = None,
+) -> bool:
+    """본편 → 자막 → 설명란. 기존 실패 영상은 텍스트 경로로 재시도."""
     app_module.update_video_summary_status(video_db_id, "in_progress")
+
+    if video_analysis is not None:
+        video_summary = video_analysis.summarize(youtube_video_id, duration_seconds)
+        if video_summary:
+            app_module.update_video_summary(
+                video_db_id=video_db_id, summary_text=video_summary, model=VIDEO_MODEL,
+                transcript_text=None, transcript_lang=None,
+            )
+            log.info("요약 완료 [%s] (모델: %s, 출처: 영상 본편 입력)", title, VIDEO_MODEL)
+            return True
 
     transcript_text = ""
     lang = ""
@@ -102,6 +116,8 @@ def auto_summarize(video_db_id: int, youtube_video_id: str, title: str, descript
             transcript=transcript_text,
             description=description or "",
         )
+        if video_analysis is not None and video_analysis.key:
+            summary = ("[자막 기반]" if transcript_ok else "[설명란 기반]") + "\n" + summary
     except SummarizerError as e:
         app_module.update_video_summary_status(video_db_id, "failed")
         log.error("요약 생성 실패 [%s]: %s", title, e)
@@ -291,7 +307,11 @@ def run_once(
     summarized_count = 0
     if all_new and auto_summarize_new:
         log.info("자동 요약 시작: %d개 영상", len(all_new))
-        for v in all_new:
+        video_analysis = VideoAnalysis(app_module.get_connection)
+        ordered = all_new
+        if video_analysis.key:
+            ordered = sorted(all_new, key=lambda v: v.get("published_at") or "", reverse=True)
+        for v in ordered:
             video_db_id = get_video_db_id(v["youtube_video_id"])
             if not video_db_id:
                 continue
@@ -300,6 +320,8 @@ def run_once(
                 youtube_video_id=v["youtube_video_id"],
                 title=v["title"],
                 description=v.get("description") or "",
+                duration_seconds=v.get("duration_seconds") or 0,
+                video_analysis=video_analysis if v.get("notify_enabled", True) else None,
             )
             if ok:
                 summarized_count += 1
