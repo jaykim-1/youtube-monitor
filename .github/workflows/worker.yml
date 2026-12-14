@@ -1,4 +1,4 @@
-name: YouTube Monitor — three-video Telegram test
+name: YouTube Monitor — three-video Telegram format test
 on: workflow_dispatch
 permissions: {}
 concurrency:
@@ -16,7 +16,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python3 - <<'PY'
-          import json, os, re, sys, urllib.request
+          import html, json, os, re, sys, urllib.error, urllib.request
 
           token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
           chat = os.environ.get("TELEGRAM_CHAT_ID", "")
@@ -50,13 +50,14 @@ jobs:
           if dest.get("type") != "private" or str(dest.get("id")) != chat:
               sys.exit("Telegram destination is not verified as private; no send.")
           try:
-              delivered = call("sendMessage", {
-                  "chat_id": chat, "text": message,
-                  "link_preview_options": {"is_disabled": True},
+              call("sendMessage", {
+                  "chat_id": chat, "text": html.escape(message, quote=False),
+                  "parse_mode": "HTML",
+                  "disable_web_page_preview": False,
               })
-              if not isinstance(delivered.get("message_id"), int):
-                  raise RuntimeError("Missing message ID.")
-          except Exception:
-              sys.exit("Telegram send was not confirmed. Not retrying to avoid duplicates.")
+          except urllib.error.HTTPError as error:
+              sys.exit(f"Telegram send rejected: HTTP {error.code}. No automatic retry.")
+          except Exception as error:
+              sys.exit(f"Telegram send not confirmed ({type(error).__name__}). No automatic retry.")
           print("Telegram accepted one message with three selected videos.")
           PY
