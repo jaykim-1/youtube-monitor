@@ -1,106 +1,54 @@
-name: YouTube Monitor Worker
-
-on:
-  schedule:
-    # 15분 간격 (UTC). 공개 저장소는 Actions 시간 무제한.
-    # 실제로는 GitHub 부하에 따라 5~15분 지연될 수 있음.
-    - cron: '*/15 * * * *'
-  workflow_dispatch:
-    # 수동 실행 버튼 활성화
-    inputs:
-      no_mail:
-        description: '메일 전송 건너뛰기'
-        required: false
-        default: 'false'
-      no_summary:
-        description: '자동 요약 건너뛰기'
-        required: false
-        default: 'false'
-
+name: Read-only Gemini video token measurement
+on: workflow_dispatch
 permissions:
-  contents: write
-
-concurrency:
-  group: worker
-  cancel-in-progress: false
-
+  contents: read
 jobs:
-  run-worker:
+  measure:
+    if: github.ref == 'refs/heads/test-gemini-video-usage' && github.run_attempt == '1'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
+    timeout-minutes: 4
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Run worker
+      - run: python -m pip install requests
+      - name: Measure one video, without storing or sending a summary
         env:
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GEMINI_VIDEO_FREE_API_KEY: ${{ secrets.GEMINI_VIDEO_FREE_API_KEY }}
-          GEMINI_MODEL: gemini-3.5-flash
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          SMTP_HOST: ${{ secrets.SMTP_HOST }}
-          SMTP_PORT: ${{ secrets.SMTP_PORT }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          SMTP_FROM: ${{ secrets.SMTP_FROM }}
-          NOTIFY_TO: ${{ secrets.NOTIFY_TO }}
         run: |
-          ARGS=""
-          if [ "${{ github.event.inputs.no_mail }}" = "true" ]; then ARGS="$ARGS --no-mail"; fi
-          if [ "${{ github.event.inputs.no_summary }}" = "true" ]; then ARGS="$ARGS --no-summary"; fi
-          python worker.py $ARGS
-
-      - name: Commit DB changes
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ -f youtube_monitor.db ]; then
-            git add youtube_monitor.db
-            if git diff --staged --quiet; then
-              echo "No DB changes to commit."
-            else
-              git commit -m "[bot] worker run $(date -u +%FT%TZ)"
-              git push
-            fi
-          else
-            echo "youtube_monitor.db not found."
-          fi
-
-      - name: Keep Streamlit app awake (ping)
-        # Streamlit Cloud 무료 플랜은 유휴 시 슬립됨. 15분마다 ping해서 sleep 타이머 리셋.
-        # 이미 슬립된 앱을 자동으로 깨우진 못함 — 사용자가 처음 한 번 브라우저에서 깨우면
-        # 그 다음부터는 이 ping이 잠들지 않게 유지.
-        if: ${{ env.STREAMLIT_APP_URL != '' }}
-        env:
-          STREAMLIT_APP_URL: ${{ secrets.STREAMLIT_APP_URL }}
-        run: |
-          echo "Pinging Streamlit app to reset sleep timer..."
-          HTTP_CODE=$(curl -s -o /dev/null \
-            -w "%{http_code}" \
-            --max-time 30 \
-            -A "Mozilla/5.0 (compatible; YouTube-Monitor-KeepAlive/1.0)" \
-            "$STREAMLIT_APP_URL" || echo "000")
-          echo "HTTP status: $HTTP_CODE"
-          # 200 (awake), 303 (sleeping/redirect to wake page) 모두 "앱에 도달" = sleep 타이머 리셋
-          case "$HTTP_CODE" in
-            200|302|303)
-              echo "App reached (status $HTTP_CODE) — sleep timer reset."
-              ;;
-            *)
-              echo "Warning: unexpected status $HTTP_CODE (not failing workflow)."
-              ;;
-          esac
+          python - <<'PY'
+          import json, sqlite3, time
+          import requests
+          from gemini_video import VideoAnalysis
+          
+          observed = {}
+          def measured_post(url, **kwargs):
+              start = time.monotonic()
+              try:
+                  response = requests.post(url, **kwargs)
+                  observed["http"] = response.status_code
+                  if response.status_code == 200:
+                      doc = response.json()
+                      usage = doc.get("usage") or doc.get("usageMetadata") or {}
+                      if isinstance(usage, dict):
+                          observed["usage"] = {
+                              k: v for k, v in usage.items()
+                              if isinstance(k, str)
+                              and ("token" in k.lower() or "count" in k.lower())
+                              and isinstance(v, int)
+                          }
+                  return response
+              finally:
+                  observed["seconds"] = round(time.monotonic() - start, 2)
+          
+          analyzer = VideoAnalysis(lambda: sqlite3.connect(":memory:"), post=measured_post)
+          result = analyzer.summarize("T5DcuDXEV3s", 736)
+          observed["duration_seconds"] = 736
+          observed["usable_summary"] = bool(result)
+          print("VIDEO_MEASUREMENT", json.dumps(observed, sort_keys=True))
+          if observed.get("http") != 200 or not observed.get("usage"):
+              raise SystemExit("No measured token metadata; no retry was made.")
+          PY
