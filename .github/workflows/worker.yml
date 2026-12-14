@@ -1,4 +1,4 @@
-name: YouTube Monitor — three-video Telegram format test
+name: YouTube Monitor — three separate Telegram messages
 on: workflow_dispatch
 permissions: {}
 concurrency:
@@ -16,7 +16,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python3 - <<'PY'
-          import html, json, os, re, sys, urllib.error, urllib.request
+          import html, json, os, re, sys, time, urllib.error, urllib.request
 
           token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
           chat = os.environ.get("TELEGRAM_CHAT_ID", "")
@@ -41,23 +41,33 @@ jobs:
               return payload["result"]
 
           message = "[YouTube Monitor | 심층 분석 시험 발송]\n선택한 3편만 보냈습니다. 정기 알림과 별도입니다.\n영상 화면·음성 기반 AI 분석이며, 확인 수준을 구분했습니다.\n\n9. 실버팰리스 리세 가이드\nhttps://www.youtube.com/watch?v=T5DcuDXEV3s&t=30s\n영상 요지: CBT 기준 첫 뽑기를 다시 시도하는 데 30분 이상 걸리고, 게스트 로그인이 확인되지 않아 리세마라를 권하기 어렵다는 설명(00:30~00:58).\n미확인: 정식판에서도 같은 시간·로그인 제약이 있는지.\n사업 PM: 첫 뽑기까지 걸리는 시간대별 튜토리얼 이탈률을 비교해 보상 배치와 첫 세션 진입 장벽을 점검.\n\n17. 12월 중순 모바일 신작\nhttps://www.youtube.com/watch?v=dfHfCOC9WTs&t=23s\n챕터 대조: 실버 팰리스(00:23), 방벽 키우기(01:31), 다크포비아(02:27), 프리즈본 키우기(03:20), 다이스전(04:05), 괴물은 죽어야 해!(04:52). 체이싱 칼레이도라이더 테스트(05:43)도 별도로 소개됨.\n사업 PM: 출시와 테스트를 분리해서 경쟁 일정을 보고, 유저층이 겹치는 작품의 캠페인 시점을 비교.\n\n24. 미나 더 할로워\nhttps://www.youtube.com/watch?v=dYu4yBF4Py8&t=28s\n영상 요지: 출시 전 개발사가 언급한 10만 장과 50만 장 시나리오(00:28~00:35)와 이후 성과를 다룸. 수상은 더 게임 어워드 공식 기록으로 확인.\nhttps://thegameawards.com/categories/best-independent-game\n미확인: 개발비, 장당 순수익, 실제 손익분기점. 판매 시나리오와 섞지 않음.\n사업 PM: 10만·50만 장 가정에 실수령 단가를 곱해 회수 가능 범위를 비교하는 데 활용."
-          if not 1 <= len(message) <= 4000:
-              sys.exit("Message length is invalid; no send.")
+          blocks = re.split(r"\n\n(?=(?:9|17|24)\. )", message)[1:]
+          items = [(number, "[YouTube Monitor | 심층 분석]\n\n" + block)
+                   for number, block in zip((9, 17, 24), blocks)]
+          if len(blocks) != 3 or any(not text.split("\n\n", 1)[1].startswith(f"{number}. ")
+                                     or text.count('https://www.youtube.com/watch?v=') != 1
+                                     or not 1 <= len(html.escape(text, quote=False)) <= 4000
+                                     for number, text in items):
+              sys.exit("Invalid message split; no send.")
           try:
               dest = call("getChat", {"chat_id": chat})
           except Exception:
               sys.exit("Could not verify private Telegram destination; no send.")
           if dest.get("type") != "private" or str(dest.get("id")) != chat:
               sys.exit("Telegram destination is not verified as private; no send.")
-          try:
-              call("sendMessage", {
-                  "chat_id": chat, "text": html.escape(message, quote=False),
-                  "parse_mode": "HTML",
-                  "disable_web_page_preview": False,
-              })
-          except urllib.error.HTTPError as error:
-              sys.exit(f"Telegram send rejected: HTTP {error.code}. No automatic retry.")
-          except Exception as error:
-              sys.exit(f"Telegram send not confirmed ({type(error).__name__}). No automatic retry.")
-          print("Telegram accepted one message with three selected videos.")
+          for index, (number, text) in enumerate(items):
+              try:
+                  call("sendMessage", {
+                      "chat_id": chat, "text": html.escape(text, quote=False),
+                      "parse_mode": "HTML",
+                      "disable_web_page_preview": False,
+                  })
+              except urllib.error.HTTPError as error:
+                  sys.exit(f"Video {number}: Telegram rejected the send, HTTP {error.code}. No automatic retry.")
+              except Exception as error:
+                  sys.exit(f"Video {number}: Telegram send unconfirmed ({type(error).__name__}). No automatic retry.")
+              print(f"Telegram accepted video {number}.", flush=True)
+              if index < len(items) - 1:
+                  time.sleep(1.2)
+          print("Telegram accepted three separate video messages.")
           PY
