@@ -1,106 +1,62 @@
-name: YouTube Monitor Worker
-
-on:
-  schedule:
-    # 15분 간격 (UTC). 공개 저장소는 Actions 시간 무제한.
-    # 실제로는 GitHub 부하에 따라 5~15분 지연될 수 있음.
-    - cron: '*/15 * * * *'
-  workflow_dispatch:
-    # 수동 실행 버튼 활성화
-    inputs:
-      no_mail:
-        description: '메일 전송 건너뛰기'
-        required: false
-        default: 'false'
-      no_summary:
-        description: '자동 요약 건너뛰기'
-        required: false
-        default: 'false'
-
-permissions:
-  contents: write
-
+name: YouTube Monitor — three-video Telegram test
+on: workflow_dispatch
+permissions: {}
 concurrency:
-  group: worker
+  group: telegram-three-video-test
   cancel-in-progress: false
-
 jobs:
-  run-worker:
+  send-test:
+    if: github.ref == 'refs/heads/test-telegram-three-videos' && github.run_attempt == '1'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
+    timeout-minutes: 3
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Run worker
+      - name: Send only the three selected videos
         env:
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          GEMINI_VIDEO_FREE_API_KEY: ${{ secrets.GEMINI_VIDEO_FREE_API_KEY }}
-          GEMINI_MODEL: gemini-3.5-flash
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          SMTP_HOST: ${{ secrets.SMTP_HOST }}
-          SMTP_PORT: ${{ secrets.SMTP_PORT }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          SMTP_FROM: ${{ secrets.SMTP_FROM }}
-          NOTIFY_TO: ${{ secrets.NOTIFY_TO }}
         run: |
-          ARGS=""
-          if [ "${{ github.event.inputs.no_mail }}" = "true" ]; then ARGS="$ARGS --no-mail"; fi
-          if [ "${{ github.event.inputs.no_summary }}" = "true" ]; then ARGS="$ARGS --no-summary"; fi
-          python worker.py $ARGS
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.request
 
-      - name: Commit DB changes
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ -f youtube_monitor.db ]; then
-            git add youtube_monitor.db
-            if git diff --staged --quiet; then
-              echo "No DB changes to commit."
-            else
-              git commit -m "[bot] worker run $(date -u +%FT%TZ)"
-              git push
-            fi
-          else
-            echo "youtube_monitor.db not found."
-          fi
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+          chat = os.environ.get("TELEGRAM_CHAT_ID", "")
+          if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not re.fullmatch(r"[1-9][0-9]*", chat):
+              sys.exit("Telegram configuration is missing or destination is not a private chat; no send.")
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
 
-      - name: Keep Streamlit app awake (ping)
-        # Streamlit Cloud 무료 플랜은 유휴 시 슬립됨. 15분마다 ping해서 sleep 타이머 리셋.
-        # 이미 슬립된 앱을 자동으로 깨우진 못함 — 사용자가 처음 한 번 브라우저에서 깨우면
-        # 그 다음부터는 이 ping이 잠들지 않게 유지.
-        if: ${{ env.STREAMLIT_APP_URL != '' }}
-        env:
-          STREAMLIT_APP_URL: ${{ secrets.STREAMLIT_APP_URL }}
-        run: |
-          echo "Pinging Streamlit app to reset sleep timer..."
-          HTTP_CODE=$(curl -s -o /dev/null \
-            -w "%{http_code}" \
-            --max-time 30 \
-            -A "Mozilla/5.0 (compatible; YouTube-Monitor-KeepAlive/1.0)" \
-            "$STREAMLIT_APP_URL" || echo "000")
-          echo "HTTP status: $HTTP_CODE"
-          # 200 (awake), 303 (sleeping/redirect to wake page) 모두 "앱에 도달" = sleep 타이머 리셋
-          case "$HTTP_CODE" in
-            200|302|303)
-              echo "App reached (status $HTTP_CODE) — sleep timer reset."
-              ;;
-            *)
-              echo "Warning: unexpected status $HTTP_CODE (not failing workflow)."
-              ;;
-          esac
+          opener = urllib.request.build_opener(NoRedirect)
+          def call(method, data):
+              req = urllib.request.Request(
+                  f"https://api.telegram.org/bot{token}/{method}",
+                  data=json.dumps(data).encode("utf-8"),
+                  headers={"Content-Type": "application/json"},
+              )
+              with opener.open(req, timeout=15) as reply:
+                  payload = json.load(reply)
+              if payload.get("ok") is not True:
+                  raise RuntimeError("Telegram request rejected.")
+              return payload["result"]
+
+          message = "[YouTube Monitor | 심층 분석 시험 발송]\n선택한 3편만 보냈습니다. 정기 알림과 별도입니다.\n영상 화면·음성 기반 AI 분석이며, 확인 수준을 구분했습니다.\n\n9. 실버팰리스 리세 가이드\nhttps://www.youtube.com/watch?v=T5DcuDXEV3s&t=30s\n영상 요지: CBT 기준 첫 뽑기를 다시 시도하는 데 30분 이상 걸리고, 게스트 로그인이 확인되지 않아 리세마라를 권하기 어렵다는 설명(00:30~00:58).\n미확인: 정식판에서도 같은 시간·로그인 제약이 있는지.\n사업 PM: 첫 뽑기까지 걸리는 시간대별 튜토리얼 이탈률을 비교해 보상 배치와 첫 세션 진입 장벽을 점검.\n\n17. 12월 중순 모바일 신작\nhttps://www.youtube.com/watch?v=dfHfCOC9WTs&t=23s\n챕터 대조: 실버 팰리스(00:23), 방벽 키우기(01:31), 다크포비아(02:27), 프리즈본 키우기(03:20), 다이스전(04:05), 괴물은 죽어야 해!(04:52). 체이싱 칼레이도라이더 테스트(05:43)도 별도로 소개됨.\n사업 PM: 출시와 테스트를 분리해서 경쟁 일정을 보고, 유저층이 겹치는 작품의 캠페인 시점을 비교.\n\n24. 미나 더 할로워\nhttps://www.youtube.com/watch?v=dYu4yBF4Py8&t=28s\n영상 요지: 출시 전 개발사가 언급한 10만 장과 50만 장 시나리오(00:28~00:35)와 이후 성과를 다룸. 수상은 더 게임 어워드 공식 기록으로 확인.\nhttps://thegameawards.com/categories/best-independent-game\n미확인: 개발비, 장당 순수익, 실제 손익분기점. 판매 시나리오와 섞지 않음.\n사업 PM: 10만·50만 장 가정에 실수령 단가를 곱해 회수 가능 범위를 비교하는 데 활용."
+          if not 1 <= len(message) <= 4000:
+              sys.exit("Message length is invalid; no send.")
+          try:
+              dest = call("getChat", {"chat_id": chat})
+          except Exception:
+              sys.exit("Could not verify private Telegram destination; no send.")
+          if dest.get("type") != "private" or str(dest.get("id")) != chat:
+              sys.exit("Telegram destination is not verified as private; no send.")
+          try:
+              delivered = call("sendMessage", {
+                  "chat_id": chat, "text": message,
+                  "link_preview_options": {"is_disabled": True},
+              })
+              if not isinstance(delivered.get("message_id"), int):
+                  raise RuntimeError("Missing message ID.")
+          except Exception:
+              sys.exit("Telegram send was not confirmed. Not retrying to avoid duplicates.")
+          print("Telegram accepted one message with three selected videos.")
+          PY
